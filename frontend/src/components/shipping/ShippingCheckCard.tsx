@@ -215,7 +215,7 @@ export function ShippingCheckCard({
                 ? 'กดตรวจด้วยกติกาขณะนั้น'
                 : 'ตรวจอัตโนมัติด้วยกติกาที่เก็บกับบิล'}{' '}
               · {new Date(entry.created_at).toLocaleString('th-TH')} ·{' '}
-              {entry.policy.profile.name}
+              {entry.result.profile_name || entry.policy.profile.name}
             </summary>
             <div className="mt-3">
               <ShippingCheckResult

@@ -27,13 +27,36 @@ BEGIN
       WHERE p->>'account_id'=a.id::text) <> 1
     OR NOT EXISTS (
       SELECT 1 FROM jsonb_array_elements(previous->'policies') p
-      JOIN jsonb_array_elements(previous->'profiles') f ON f->>'id'=p->>'profile_id'
       WHERE p->>'account_id'=a.id::text
-      AND jsonb_typeof(p->'recipients')='array' AND jsonb_array_length(p->'recipients')>0
-      AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(p->'recipients') n WHERE btrim(n)='')
-      AND btrim(COALESCE(f->>'house',''))<>'' AND btrim(COALESCE(f->>'moo',''))<>''
-      AND btrim(COALESCE(f->>'district',''))<>'' AND btrim(COALESCE(f->>'amphoe',''))<>''
-      AND btrim(COALESCE(f->>'province',''))<>'' AND COALESCE(f->>'postcode','') ~ '^[0-9]{5}$'
+      AND btrim(COALESCE(p->>'profile_id',''))<>''
+      AND COALESCE(jsonb_typeof(p->'additional_profile_ids'),'null') IN ('null','array')
+      AND NOT EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements_text(jsonb_build_array(p->>'profile_id') ||
+          CASE WHEN jsonb_typeof(p->'additional_profile_ids')='array'
+            THEN p->'additional_profile_ids' ELSE '[]'::jsonb END) AS selected(id)
+        WHERE NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(previous->'profiles') f
+          WHERE f->>'id'=selected.id
+          AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(
+              CASE
+                WHEN jsonb_typeof(f->'recipients')='array' AND f->'recipients'<>'[]'::jsonb THEN f->'recipients'
+                WHEN jsonb_typeof(p->'recipients')='array' THEN p->'recipients'
+                ELSE '[]'::jsonb
+              END
+            ) n WHERE btrim(n)<>''
+          )
+          AND (
+            (btrim(COALESCE(f->>'location',''))<>'' AND COALESCE(f->>'house','')='' AND COALESCE(f->>'moo','')='')
+            OR (COALESCE(f->>'location','')='' AND COALESCE(f->>'house','') ~ '^[0-9]+(/[0-9]+)?$'
+              AND (COALESCE(f->>'moo','') ~ '^[0-9]+$' OR
+                (COALESCE(f->>'moo','')='' AND lower(btrim(f->>'province')) IN ('กรุงเทพมหานคร','กรุงเทพฯ','กรุงเทพ','bangkok'))))
+          )
+          AND btrim(COALESCE(f->>'district',''))<>'' AND btrim(COALESCE(f->>'amphoe',''))<>''
+          AND btrim(COALESCE(f->>'province',''))<>'' AND COALESCE(f->>'postcode','') ~ '^[0-9]{5}$'
+        )
+      )
     )
   );
   IF invalid_inboxes>0 THEN

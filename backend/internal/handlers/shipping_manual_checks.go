@@ -129,7 +129,7 @@ func (h *ShippingCheckHandler) ManualCheck(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "ยังไม่มีกติกาพร้อมใช้สำหรับกล่องอีเมลของบิลนี้ ให้ผู้ดูแลตั้งค่าโปรไฟล์และชื่อผู้รับก่อน"})
 		return
 	}
-	result := shippingcheck.Check(body, policy.Profile, policy.Recipients)
+	result := policy.Check(body)
 	result.CheckedBy = c.GetString("user_email")
 	if result.CheckedBy == "" {
 		result.CheckedBy = userID

@@ -379,11 +379,15 @@ section is inspected, deterministically, from retained/source HTML.
 ### Configure and preview
 
 1. Open `/settings/email` → **ตั้งค่าและทดลองตรวจ** → select the mailbox.
-2. Create/select the shared company address profile and fill house number, moo,
-   district, amphoe, province and postcode. Add English area aliases where used in
-   the actual emails (for example `Khlong Ma Duea`, `Krathum Baen`, `Samut Sakhon`).
-3. Enter each approved recipient name and press Enter. Names such as `PD01` or a
-   company name ending `05` are not automatically approved.
+2. Select up to 10 approved address profiles per mailbox. Adding another profile
+   keeps existing selections. Fill house number, moo, district, amphoe, province
+   and postcode. Bangkok addresses with a house number can omit moo. For mail
+   that supplies a named destination instead of a house number, set its full
+   location/branch text before the labelled district and leave house and moo blank.
+3. Enter each approved recipient name and press Enter. A profile may define its
+   own recipients, replacing the mailbox defaults for that destination. Both the
+   name and the complete address must match the same selected profile. No names
+   or destinations are approved automatically.
 4. Select a historical sample from that mailbox and click **ทดลองตรวจ**. This uses
    the unsaved form values and the original purchase email; it does not save a
    result, enrol an old bill, create a bill, or send anything to SML.
@@ -395,6 +399,10 @@ Each newly enrolled bill freezes its own rules; follow-up emails use that frozen
 snapshot. Turning off a mailbox stops enrolment of future bills, but enrolled
 bills continue recording follow-ups. Neither editing config nor receiving a
 matching follow-up clears an earlier warning.
+
+Shipping-v4 results include the profile used for comparison. Unchanged v3
+single-address passes remain eligible. Changing which destinations or recipients
+are allowed requires a fresh manual pass before SML send where the gate is active.
 
 ### Results and evidence
 

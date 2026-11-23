@@ -19,10 +19,45 @@ type Settings struct {
 	Revision string `json:"revision"`
 }
 type Enrollment struct {
-	Profile    Profile  `json:"profile"`
-	Recipients []string `json:"recipients"`
-	Revision   string   `json:"revision"`
+	Profile            Profile   `json:"profile"`
+	AdditionalProfiles []Profile `json:"additional_profiles,omitempty"`
+	Recipients         []string  `json:"recipients"`
+	Revision           string    `json:"revision"`
 }
+
+// Check compares with one complete destination at a time. The best comparison
+// is retained for diagnosis when no destination passes.
+func (e Enrollment) Check(body string) Result {
+	base := Extract(body)
+	if base.Reason != "" {
+		return base
+	}
+	best := checkProfile(base, e.Profile, e.Recipients)
+	for _, p := range e.AdditionalProfiles {
+		if best.Status == "match" {
+			break
+		}
+		candidate := checkProfile(base, p, e.Recipients)
+		if candidate.Status == "match" || comparisonScore(candidate) > comparisonScore(best) {
+			best = candidate
+		}
+	}
+	return best
+}
+
+func comparisonScore(result Result) int {
+	score := 0
+	for _, f := range result.Findings {
+		switch f.Status {
+		case "match":
+			score += 2
+		case "mismatch":
+			score--
+		}
+	}
+	return score
+}
+
 type Entry struct {
 	ID             string     `json:"id"`
 	MessageID      string     `json:"message_id"`
@@ -119,12 +154,10 @@ func (s *Store) Enroll(raw map[string]interface{}, account string) error {
 	}
 	for _, policy := range c.Policies {
 		if policy.AccountID == account && policy.Enabled {
-			for _, p := range c.Profiles {
-				if p.ID == policy.ProfileID {
-					raw["shipping_check_policy"] = Enrollment{p, policy.Recipients, c.Revision}
-					raw["shipping_check_summary"] = map[string]any{"status": "unverifiable", "attention": true, "reason": "รอตรวจข้อมูลจัดส่ง"}
-					return nil
-				}
+			if snapshot := policyFromSettings(c, account); snapshot != nil {
+				raw["shipping_check_policy"] = *snapshot
+				raw["shipping_check_summary"] = map[string]any{"status": "unverifiable", "attention": true, "reason": "รอตรวจข้อมูลจัดส่ง"}
+				return nil
 			}
 			return fmt.Errorf("shipping profile missing")
 		}
@@ -156,7 +189,7 @@ func (s *Store) Record(billID, messageID, body, artifactID string) error {
 	if hasHistory && len(body) <= 4*1024*1024 && !sectionRE.MatchString(textLines(body)) {
 		return nil
 	}
-	result := Check(body, data.Policy.Profile, data.Policy.Recipients)
+	result := data.Policy.Check(body)
 	key := messageID
 	if key == "" {
 		key = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
@@ -279,20 +312,34 @@ func (s *Store) CurrentPolicy(accountID string) (*Enrollment, error) {
 	return policyFromSettings(config, accountID), nil
 }
 func policyFromSettings(config Settings, accountID string) *Enrollment {
-	for _, policy := range config.Policies {
+	snapshot := config.Config.PolicyForAccount(accountID)
+	if snapshot != nil {
+		snapshot.Revision = config.Revision
+	}
+	return snapshot
+}
+
+// PolicyForAccount compiles a configuration draft or current settings into a
+// complete snapshot, including for manually checked mailboxes.
+func (c Config) PolicyForAccount(accountID string) *Enrollment {
+	for _, policy := range c.Policies {
 		if policy.AccountID != accountID {
 			continue
 		}
-		for _, profile := range config.Profiles {
-			if profile.ID != policy.ProfileID {
-				continue
+		var selected []Profile
+		for _, id := range policy.profileIDs() {
+			for _, profile := range c.Profiles {
+				if profile.ID == id {
+					selected = append(selected, profile)
+					break
+				}
 			}
-			policy.Enabled = true // Validate prerequisites, even for a manual-only mailbox.
-			if err := (Config{Profiles: []Profile{profile}, Policies: []Policy{policy}}).Validate(); err != nil {
-				return nil
-			}
-			return &Enrollment{Profile: profile, Recipients: policy.Recipients, Revision: config.Revision}
 		}
+		policy.Enabled = true
+		if err := (Config{Profiles: selected, Policies: []Policy{policy}}).Validate(); err != nil {
+			return nil
+		}
+		return &Enrollment{Profile: selected[0], AdditionalProfiles: selected[1:], Recipients: policy.Recipients}
 	}
 	return nil
 }

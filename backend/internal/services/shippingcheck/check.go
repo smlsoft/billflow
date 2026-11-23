@@ -11,11 +11,13 @@ import (
 	"golang.org/x/net/html"
 )
 
-const Version = "shipping-v3"
+const Version = "shipping-v4"
 
 type Profile struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
+	Location        string   `json:"location,omitempty"`
+	Recipients      []string `json:"recipients,omitempty"`
 	House           string   `json:"house"`
 	Moo             string   `json:"moo"`
 	District        string   `json:"district"`
@@ -27,11 +29,12 @@ type Profile struct {
 	ProvinceAliases []string `json:"province_aliases"`
 }
 type Policy struct {
-	AccountID  string   `json:"account_id"`
-	ProfileID  string   `json:"profile_id"`
-	Recipients []string `json:"recipients"`
-	Enabled    bool     `json:"enabled"`
-	EnabledAt  string   `json:"enabled_at,omitempty"`
+	AccountID            string   `json:"account_id"`
+	ProfileID            string   `json:"profile_id"`
+	AdditionalProfileIDs []string `json:"additional_profile_ids,omitempty"`
+	Recipients           []string `json:"recipients"`
+	Enabled              bool     `json:"enabled"`
+	EnabledAt            string   `json:"enabled_at,omitempty"`
 }
 type Config struct {
 	Profiles []Profile `json:"profiles"`
@@ -44,35 +47,44 @@ type Finding struct {
 	Status   string `json:"status"`
 }
 type Result struct {
-	Trigger   string    `json:"trigger,omitempty"`
-	CheckedBy string    `json:"checked_by,omitempty"`
-	Status    string    `json:"status"`
-	Reason    string    `json:"reason,omitempty"`
-	Recipient string    `json:"recipient"`
-	Address   string    `json:"address"`
-	Findings  []Finding `json:"findings"`
-	Version   string    `json:"version"`
+	Trigger     string    `json:"trigger,omitempty"`
+	CheckedBy   string    `json:"checked_by,omitempty"`
+	Status      string    `json:"status"`
+	Reason      string    `json:"reason,omitempty"`
+	Recipient   string    `json:"recipient"`
+	Address     string    `json:"address"`
+	ProfileName string    `json:"profile_name,omitempty"`
+	Findings    []Finding `json:"findings"`
+	Version     string    `json:"version"`
 }
 
 func (c Config) Validate() error {
 	if len(c.Profiles) > 50 || len(c.Policies) > 200 {
 		return fmt.Errorf("จำนวนโปรไฟล์หรือกล่องอีเมลเกินกำหนด")
 	}
-	ids := map[string]bool{}
+	ids := map[string]Profile{}
 	for _, p := range c.Profiles {
-		if p.ID == "" || ids[p.ID] || p.Name == "" {
+		if p.ID == "" || ids[p.ID].ID != "" || p.Name == "" {
 			return fmt.Errorf("รหัสโปรไฟล์ต้องไม่ว่างหรือซ้ำ และต้องระบุชื่อ")
 		}
-		ids[p.ID] = true
-		for _, v := range []string{p.ID, p.Name, p.House, p.Moo, p.District, p.Amphoe, p.Province, p.Postcode} {
+		ids[p.ID] = p
+		for _, v := range []string{p.ID, p.Name, p.Location, p.House, p.Moo, p.District, p.Amphoe, p.Province, p.Postcode} {
 			if len(v) > 500 {
 				return fmt.Errorf("ข้อมูลโปรไฟล์ยาวเกินกำหนด")
 			}
 		}
-		if !regexp.MustCompile(`^\d+(?:/\d+)?$`).MatchString(p.House) || !regexp.MustCompile(`^\d+$`).MatchString(p.Moo) || p.District == "" || p.Amphoe == "" || p.Province == "" || !regexp.MustCompile(`^\d{5}$`).MatchString(p.Postcode) {
-			return fmt.Errorf("กรอกบ้านเลขที่ หมู่ ตำบล อำเภอ จังหวัด และรหัสไปรษณีย์ 5 หลักให้ครบ")
+		if norm(p.District) == "" || norm(p.Amphoe) == "" || norm(p.Province) == "" || !regexp.MustCompile(`^\d{5}$`).MatchString(p.Postcode) {
+			return fmt.Errorf("กรอกตำบล/แขวง อำเภอ/เขต จังหวัด และรหัสไปรษณีย์ 5 หลักให้ครบ")
 		}
-		for _, aliases := range [][]string{p.DistrictAliases, p.AmphoeAliases, p.ProvinceAliases} {
+		if p.Location != "" {
+			if norm(p.Location) == "" || p.House != "" || p.Moo != "" {
+				return fmt.Errorf("โปรไฟล์ชื่อสถานที่ต้องระบุชื่อเต็มและเว้นบ้านเลขที่กับหมู่")
+			}
+		} else if !regexp.MustCompile(`^\d+(?:/\d+)?$`).MatchString(p.House) ||
+			(p.Moo != "" && !regexp.MustCompile(`^\d+$`).MatchString(p.Moo)) || (p.Moo == "" && !bangkokProvince(p.Province)) {
+			return fmt.Errorf("กรอกบ้านเลขที่และหมู่ให้ถูกต้อง ที่อยู่กรุงเทพฯ เว้นหมู่ได้")
+		}
+		for _, aliases := range [][]string{p.DistrictAliases, p.AmphoeAliases, p.ProvinceAliases, p.Recipients} {
 			if err := validateNames(aliases); err != nil {
 				return err
 			}
@@ -87,11 +99,40 @@ func (c Config) Validate() error {
 		if err := validateNames(p.Recipients); err != nil {
 			return err
 		}
-		if p.Enabled && (!ids[p.ProfileID] || len(p.Recipients) == 0) {
+		if len(p.AdditionalProfileIDs) > 9 || (p.ProfileID == "" && len(p.AdditionalProfileIDs) != 0) {
+			return fmt.Errorf("เลือกโปรไฟล์ที่อยู่ได้ไม่เกิน 10 รายการต่อกล่อง")
+		}
+		selected := map[string]bool{}
+		for _, id := range p.profileIDs() {
+			profile, ok := ids[id]
+			if !ok || selected[id] {
+				return fmt.Errorf("ไม่พบโปรไฟล์ที่อยู่ที่เลือก หรือเลือกซ้ำ")
+			}
+			selected[id] = true
+			if p.Enabled && len(p.Recipients) == 0 && len(profile.Recipients) == 0 {
+				return fmt.Errorf("ระบุชื่อผู้รับสำหรับทุกปลายทางก่อนเปิดตรวจ")
+			}
+		}
+		if p.Enabled && len(selected) == 0 {
 			return fmt.Errorf("เลือกโปรไฟล์และกรอกชื่อผู้รับก่อนเปิดตรวจ")
 		}
 	}
 	return nil
+}
+
+func (p Policy) profileIDs() []string {
+	if p.ProfileID == "" {
+		return nil
+	}
+	return append([]string{p.ProfileID}, p.AdditionalProfileIDs...)
+}
+
+func bangkokProvince(s string) bool {
+	switch norm(s) {
+	case "กรุงเทพมหานคร", "กรุงเทพฯ", "กรุงเทพ", "bangkok":
+		return true
+	}
+	return false
 }
 func validateNames(names []string) error {
 	if len(names) > 50 {
@@ -203,6 +244,18 @@ func Check(src string, p Profile, recipients []string) Result {
 	if r.Reason != "" {
 		return r
 	}
+	return checkProfile(r, p, recipients)
+}
+
+// A named destination must match the entire location prefix and all address
+// fields in the same labelled address. Surplus text cannot stand in for a site.
+var namedAddressRE = regexp.MustCompile(`^(.+?)\s+(?:แขวง|ตำบล)\s*(\S+)\s+(?:เขต|อำเภอ)\s*(\S+)\s+(?:จังหวัด\s*)?(\S+)\s+([0-9]{5})$`)
+
+func checkProfile(r Result, p Profile, recipients []string) Result {
+	r.ProfileName = p.Name
+	if len(p.Recipients) != 0 {
+		recipients = p.Recipients
+	}
 	add := func(field, expected, actual string, matched bool) {
 		status := "mismatch"
 		if actual == "" {
@@ -219,20 +272,46 @@ func Check(src string, p Profile, recipients []string) Result {
 		}
 	}
 	add("ชื่อผู้รับ", strings.Join(recipients, " / "), r.Recipient, ok)
+	if p.Location != "" {
+		parts := namedAddressRE.FindStringSubmatch(r.Address)
+		if len(parts) == 0 {
+			r.Reason = "ต้องพบชื่อสถานที่เต็มและแขวง/เขต/จังหวัด/รหัสไปรษณีย์ในที่อยู่เดียวกัน"
+			r.Status = findingStatus(r.Findings)
+			if r.Status == "match" {
+				r.Status = "unverifiable"
+			}
+			return r
+		}
+		add("ชื่อสถานที่จัดส่ง", p.Location, parts[1], norm(parts[1]) == norm(p.Location))
+		add("ตำบล/แขวง", p.District, parts[2], matchesPlace(parts[2], p.District, p.DistrictAliases))
+		add("อำเภอ/เขต", p.Amphoe, parts[3], matchesPlace(parts[3], p.Amphoe, p.AmphoeAliases))
+		add("จังหวัด", p.Province, parts[4], matchesPlace(parts[4], p.Province, p.ProvinceAliases))
+		add("รหัสไปรษณีย์", p.Postcode, parts[5], parts[5] == p.Postcode)
+		r.Status = findingStatus(r.Findings)
+		return r
+	}
 	house := extractHouse(r.Address, append([]string{r.Recipient}, recipients...)...)
 	add("บ้านเลขที่", p.House, house, house == p.House)
 	moo := regexp.MustCompile(`หมู่(?:ที่)?\s*(\d+(?:[/.\-]\d+)*)`).FindAllStringSubmatch(r.Address, -1)
 	mv := uniqueCaptures(moo)
-	add("หมู่", p.Moo, mv, mv == p.Moo)
+	if p.Moo != "" || mv != "" {
+		add("หมู่", p.Moo, mv, mv == p.Moo)
+	}
+	addressAreas := r.Address
+	districtLabel, amphoeLabel := `(?:ตำบล|ต\.)`, `(?:อำเภอ|อ\.)`
+	if p.Moo == "" && bangkokProvince(p.Province) {
+		addressAreas = regexp.MustCompile(`(แขวง|เขต)`).ReplaceAllString(addressAreas, " $1")
+		districtLabel, amphoeLabel = `(?:ตำบล|แขวง|ต\.)`, `(?:อำเภอ|เขต|อ\.)`
+	}
 	for _, v := range []struct {
 		field, label, expected string
 		aliases                []string
 	}{
-		{"ตำบล", `(?:ตำบล|ต\.)`, p.District, p.DistrictAliases},
-		{"อำเภอ", `(?:อำเภอ|อ\.)`, p.Amphoe, p.AmphoeAliases},
+		{"ตำบล", districtLabel, p.District, p.DistrictAliases},
+		{"อำเภอ", amphoeLabel, p.Amphoe, p.AmphoeAliases},
 		{"จังหวัด", `(?:จังหวัด|จ\.)`, p.Province, p.ProvinceAliases},
 	} {
-		actual, matched := area(r.Address, v.label, append([]string{v.expected}, v.aliases...))
+		actual, matched := area(addressAreas, v.label, append([]string{v.expected}, v.aliases...))
 		add(v.field, v.expected, actual, matched)
 	}
 	codes := regexp.MustCompile(`[0-9]+`).FindAllString(r.Address, -1)
@@ -266,17 +345,33 @@ func Check(src string, p Profile, recipients []string) Result {
 			r.Findings = append(r.Findings, Finding{Field: "ข้อความที่อยู่เพิ่มเติม", Expected: "ชื่อพื้นที่ตามโปรไฟล์", Actual: phrase, Status: "unverifiable"})
 		}
 	}
-	r.Status = "match"
-	for _, f := range r.Findings {
-		if f.Status == "mismatch" {
-			r.Status = "mismatch"
-			break
-		}
-		if f.Status == "unverifiable" {
-			r.Status = "unverifiable"
+	r.Status = findingStatus(r.Findings)
+	return r
+}
+
+func matchesPlace(actual, expected string, aliases []string) bool {
+	if norm(actual) == norm(expected) {
+		return true
+	}
+	for _, alias := range aliases {
+		if norm(actual) == norm(alias) {
+			return true
 		}
 	}
-	return r
+	return false
+}
+
+func findingStatus(findings []Finding) string {
+	status := "match"
+	for _, f := range findings {
+		if f.Status == "mismatch" {
+			return "mismatch"
+		}
+		if f.Status == "unverifiable" {
+			status = "unverifiable"
+		}
+	}
+	return status
 }
 func uniqueCaptures(matches [][]string) string {
 	values := []string{}

@@ -249,4 +249,41 @@ func TestShippingLedgerIntegration(t *testing.T) {
 		t.Fatalf("changed config bypass: %+v %v", states, err)
 	}
 
+	c, err = s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := Profile{ID: "branch", Name: "Branch", Location: "Branch One", District: "บางพรม",
+		Amphoe: "ตลิ่งชัน", Province: "กรุงเทพมหานคร", Postcode: "10170", Recipients: []string{"Branch Receiver"}}
+	c.Profiles = append(c.Profiles, branch)
+	c.Policies[0].AdditionalProfileIDs = []string{branch.ID}
+	if _, err = s.Save(c, user); err != nil {
+		t.Fatal(err)
+	}
+	frozenRaw := map[string]any{}
+	if err = s.Enroll(frozenRaw, account); err != nil {
+		t.Fatal(err)
+	}
+	frozen, ok := frozenRaw["shipping_check_policy"].(Enrollment)
+	if !ok || len(frozen.AdditionalProfiles) != 1 || frozen.AdditionalProfiles[0].ID != branch.ID {
+		t.Fatalf("branch not frozen in enrollment: %+v", frozenRaw)
+	}
+	branchHTML := "<h3>รายละเอียดการส่งสินค้า</h3><p>ชื่อผู้รับ: Branch Receiver</p>" +
+		"<p>ที่อยู่ในการส่งสินค้า: Branch One แขวงบางพรม เขตตลิ่งชัน จังหวัดกรุงเทพมหานคร 10170</p>"
+	branchResult := frozen.Check(branchHTML)
+	if branchResult.Status != "match" || branchResult.ProfileName != branch.Name {
+		t.Fatalf("expected a verified branch result: %+v", branchResult)
+	}
+	if err = s.RecordManual(old, "request-branch", "original", "", frozen, branchResult, user); err != nil {
+		t.Fatal(err)
+	}
+	states, err = s.SendReadiness([]models.Bill{gateBill})
+	if err != nil || !states[old].CanSend {
+		t.Fatalf("branch manual pass blocked: %+v %v", states, err)
+	}
+	entries, err = s.History(old)
+	if err != nil || len(entries) == 0 || entries[0].Result.ProfileName != branch.Name ||
+		len(entries[0].Policy.AdditionalProfiles) != 1 {
+		t.Fatalf("branch evidence not recorded: %+v %v", entries, err)
+	}
 }

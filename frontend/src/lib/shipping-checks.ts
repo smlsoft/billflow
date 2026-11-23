@@ -2,6 +2,8 @@ export type ShippingStatus = 'match' | 'mismatch' | 'unverifiable'
 export interface ShippingProfile {
   id: string
   name: string
+  location?: string
+  recipients?: string[]
   house: string
   moo: string
   district: string
@@ -15,6 +17,7 @@ export interface ShippingProfile {
 export interface ShippingPolicy {
   account_id: string
   profile_id: string
+  additional_profile_ids?: string[]
   recipients: string[]
   enabled: boolean
   enabled_at?: string
@@ -32,6 +35,7 @@ export interface ShippingResult {
   reason?: string
   recipient: string
   address: string
+  profile_name?: string
   version: string
   findings?: {
     field: string
@@ -47,7 +51,7 @@ export interface ShippingEntry {
   artifact_bill_id: string
   created_at: string
   result: ShippingResult
-  policy: { profile: ShippingProfile; recipients: string[]; revision: string }
+  policy: { profile: ShippingProfile; additional_profiles?: ShippingProfile[]; recipients: string[]; revision: string }
 }
 export const shippingLabels: Record<ShippingStatus, string> = {
   match: 'ตรงตามที่กำหนด',

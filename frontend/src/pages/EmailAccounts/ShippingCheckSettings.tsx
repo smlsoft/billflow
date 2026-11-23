@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import client from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -45,8 +46,8 @@ const fields = [
   ['name', 'ชื่อโปรไฟล์'],
   ['house', 'บ้านเลขที่'],
   ['moo', 'หมู่'],
-  ['district', 'ตำบล'],
-  ['amphoe', 'อำเภอ'],
+  ['district', 'ตำบล / แขวง'],
+  ['amphoe', 'อำเภอ / เขต'],
   ['province', 'จังหวัด'],
   ['postcode', 'รหัสไปรษณีย์'],
 ] as const
@@ -56,13 +57,34 @@ const aliases = [
   ['province_aliases', 'ชื่อจังหวัดภาษาอังกฤษ/ชื่ออื่น'],
 ] as const
 function complete(p: ShippingProfile | undefined) {
+  if (!p) return false
+  const bangkok = ['กรุงเทพมหานคร', 'กรุงเทพฯ', 'กรุงเทพ', 'bangkok'].includes(
+    p.province.trim().toLowerCase(),
+  )
   return (
-    !!p &&
-    fields.every(([key]) => p[key].trim()) &&
-    /^\d+(?:\/\d+)?$/.test(p.house) &&
-    /^\d+$/.test(p.moo) &&
+    !!p.name.trim() && !!p.district.trim() && !!p.amphoe.trim() &&
+    !!p.province.trim() &&
+    (p.location?.trim()
+      ? !p.house && !p.moo
+      : /^\d+(?:\/\d+)?$/.test(p.house) && (/^\d+$/.test(p.moo) || (!p.moo && bangkok))) &&
     /^\d{5}$/.test(p.postcode)
   )
+}
+
+function profileIDs(policy: ShippingPolicy) {
+  return policy.profile_id ? [policy.profile_id, ...(policy.additional_profile_ids ?? [])] : []
+}
+
+function selectProfiles(policy: ShippingPolicy, ids: string[]): ShippingPolicy {
+  return { ...policy, profile_id: ids[0] || '', additional_profile_ids: ids.slice(1) }
+}
+
+function readyPolicy(policy: ShippingPolicy, profiles: ShippingProfile[]) {
+  const ids = profileIDs(policy)
+  return ids.length > 0 && ids.every((id) => {
+    const p = profiles.find((candidate) => candidate.id === id)
+    return complete(p) && !!(p?.recipients?.length || policy.recipients.length)
+  })
 }
 export function ShippingCheckSettings({
   accounts,
@@ -114,6 +136,7 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [accountID, setAccountID] = useState(accounts[0]?.id || '')
+  const [editProfileID, setEditProfileID] = useState('')
   const [bills, setBills] = useState<SampleBill[]>([])
   const [billID, setBillID] = useState('')
   const [samplesState, setSamplesState] = useState<
@@ -134,8 +157,9 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
     recipients: [],
     enabled: false,
   }
-  const profile = config.profiles.find((p) => p.id === policy.profile_id)
-  const ready = complete(profile) && policy.recipients.length > 0
+  const selectedIDs = profileIDs(policy)
+  const profile = config.profiles.find((p) => p.id === (editProfileID || policy.profile_id))
+  const ready = readyPolicy(policy, config.profiles)
   const load = async () => {
     draftGeneration.current++
     setState('loading')
@@ -149,6 +173,7 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
         profiles: r.data.profiles || [],
         policies: r.data.policies || [],
       })
+      setEditProfileID('')
       setState('ready')
     } catch (e) {
       setState('error')
@@ -228,12 +253,13 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
       amphoe_aliases: [],
       province_aliases: [],
     }
+    setEditProfileID(next.id)
     update({
       ...config,
       profiles: [...config.profiles, next],
       policies: [
         ...config.policies.filter((p) => p.account_id !== accountID),
-        { ...policy, profile_id: next.id },
+        selectProfiles(policy, [...selectedIDs, next.id]),
       ],
     })
   }
@@ -294,8 +320,7 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
     config.policies.some(
       (p) =>
         p.enabled &&
-        (!complete(config.profiles.find((a) => a.id === p.profile_id)) ||
-          !p.recipients.length),
+        !readyPolicy(p, config.profiles),
     )
   return (
     <div className="space-y-5">
@@ -313,6 +338,7 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
           onValueChange={(v) => {
             draftGeneration.current++
             setAccountID(v)
+            setEditProfileID('')
           }}
         >
           <SelectTrigger id="shipping-account">
@@ -331,22 +357,39 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
         disabled={saving || checking}
         className="space-y-4 rounded-md border p-4"
       >
-        <legend className="px-1 text-sm font-medium">ที่อยู่บริษัทกลาง</legend>
+        <legend className="px-1 text-sm font-medium">ปลายทางที่อนุญาตสำหรับกล่องนี้</legend>
+        <p className="text-xs text-muted-foreground">
+          เลือกได้หลายปลายทาง ระบบจะตรวจชื่อผู้รับและที่อยู่ให้ตรงกับปลายทางเดียวกัน
+        </p>
+        {config.profiles.length > 0 && (
+          <div className="grid max-h-40 gap-2 overflow-y-auto sm:grid-cols-2">
+            {config.profiles.map((p) => (
+              <label key={p.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
+                <Checkbox
+                  checked={selectedIDs.includes(p.id)}
+                  disabled={saving || checking || (selectedIDs.length >= 10 && !selectedIDs.includes(p.id))}
+                  onCheckedChange={(checked) => updatePolicy(selectProfiles(policy,
+                    checked ? [...selectedIDs, p.id] : selectedIDs.filter((id) => id !== p.id),
+                  ))}
+                />
+                {p.name || 'โปรไฟล์ใหม่ (ยังไม่กรอก)'}
+              </label>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap gap-2">
           <Select
-            value={policy.profile_id || '__none'}
-            onValueChange={(id) =>
-              updatePolicy({ ...policy, profile_id: id === '__none' ? '' : id })
-            }
+            value={profile?.id || '__none'}
+            onValueChange={(id) => setEditProfileID(id)}
           >
             <SelectTrigger
-              aria-label="โปรไฟล์ที่อยู่"
+              aria-label="เลือกโปรไฟล์ที่จะแก้ไข"
               className="min-w-48 flex-1"
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="__none">เลือกโปรไฟล์ที่อยู่</SelectItem>
+              <SelectItem value="__none">เลือกโปรไฟล์ที่จะแก้ไข</SelectItem>
               {config.profiles.map((p) => (
                 <SelectItem key={p.id} value={p.id}>
                   {p.name || 'โปรไฟล์ใหม่ (ยังไม่กรอก)'}
@@ -354,7 +397,7 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
               ))}
             </SelectContent>
           </Select>
-          <Button variant="outline" onClick={addProfile}>
+          <Button variant="outline" onClick={addProfile} disabled={selectedIDs.length >= 10 || config.profiles.length >= 50}>
             <Plus className="mr-1 h-4 w-4" />
             เพิ่มโปรไฟล์
           </Button>
@@ -365,6 +408,19 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
               การแก้โปรไฟล์นี้มีผลกับทุกกล่องที่เลือกใช้ สำหรับบิลใหม่เท่านั้น
               บิลที่เคยตรวจเก็บกติกาเดิมไว้
             </p>
+            <div className="space-y-1">
+              <Label htmlFor="shipping-location">ชื่อสถานที่จัดส่งในอีเมล (กรณีไม่มีบ้านเลขที่)</Label>
+              <Input
+                id="shipping-location"
+                maxLength={160}
+                value={profile.location ?? ''}
+                onChange={(e) => updateProfile({ ...profile, location: e.target.value })}
+              />
+              <p className="text-xs text-muted-foreground">
+                ใช้ชื่อเต็มพร้อมสาขาตามที่ปรากฏก่อนแขวงหรือตำบล และเว้นบ้านเลขที่กับหมู่
+                ถ้าที่อยู่กรุงเทพฯ มีบ้านเลขที่ ให้กรอกบ้านเลขที่และเว้นหมู่ได้
+              </p>
+            </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {fields.map(([key, label]) => (
                 <div key={key} className="space-y-1">
@@ -379,6 +435,17 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
                   />
                 </div>
               ))}
+            </div>
+            <div className="space-y-1 text-sm">
+              <p className="font-medium">ชื่อผู้รับเฉพาะปลายทางนี้ (ไม่บังคับ)</p>
+              <TagInput
+                value={profile.recipients ?? []}
+                onChange={(recipients) => updateProfile({ ...profile, recipients })}
+                placeholder="พิมพ์ชื่อผู้รับตามอีเมลแล้วกด Enter"
+              />
+              <p className="text-xs text-muted-foreground">
+                หากระบุ จะใช้รายชื่อนี้กับปลายทางนี้ในทุกกล่องที่เลือกใช้ หากเว้นว่าง จะใช้ชื่อผู้รับของแต่ละกล่อง
+              </p>
             </div>
             <details>
               <summary className="cursor-pointer text-sm">
@@ -403,17 +470,18 @@ function SettingsForm({ accounts }: { accounts: MailAccount[] }) {
               size="sm"
               variant="outline"
               disabled={config.policies.some(
-                (p) => p.profile_id === profile.id && p.enabled,
+                (p) => profileIDs(p).includes(profile.id) && p.enabled,
               )}
-              onClick={() =>
+              onClick={() => {
+                setEditProfileID('')
                 update({
                   ...config,
                   profiles: config.profiles.filter((p) => p.id !== profile.id),
                   policies: config.policies.map((p) =>
-                    p.profile_id === profile.id ? { ...p, profile_id: '' } : p,
+                    selectProfiles(p, profileIDs(p).filter((id) => id !== profile.id)),
                   ),
                 })
-              }
+              }}
             >
               ลบโปรไฟล์ที่ยังไม่ได้เปิดใช้
             </Button>

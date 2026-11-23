@@ -180,3 +180,51 @@ func TestLazadaHouseAfterAreaAndPostcode(t *testing.T) {
 		t.Fatalf("unapproved PD02 passed: %+v", r)
 	}
 }
+
+func TestMultipleShippingDestinationsMatchOneWholeProfile(t *testing.T) {
+	office := testProfile()
+	site := Profile{ID: "branch", Name: "สาขาทดสอบ", Location: "Carserv พรานนกโช๊คอัพ(สาขาพรานนก-จรัญ)",
+		District: "บางพรม", Amphoe: "ตลิ่งชัน", Province: "กรุงเทพมหานคร", Postcode: "10170", Recipients: []string{"คุณไทด์"}}
+	policy := Policy{AccountID: "mail", ProfileID: office.ID, AdditionalProfileIDs: []string{site.ID}, Recipients: []string{"PD01"}, Enabled: true}
+	cfg := Config{Profiles: []Profile{office, site}, Policies: []Policy{policy}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	enrollment := cfg.PolicyForAccount("mail")
+	if enrollment == nil {
+		t.Fatal("missing enrollment")
+	}
+	officeAddress := "368 หมู่ 10 ตำบลคลองมะเดื่อ อำเภอกระทุ่มแบน จังหวัดสมุทรสาคร 74110"
+	branchAddress := site.Location + " แขวงบางพรม เขตตลิ่งชัน จังหวัดกรุงเทพมหานคร 10170"
+	for _, tt := range []struct{ recipient, address, status, profile string }{
+		{"PD01", officeAddress, "match", office.Name},
+		{"คุณไทด์", branchAddress, "match", site.Name},
+		{"PD01", branchAddress, "mismatch", site.Name},
+		{"คุณไทด์", officeAddress, "mismatch", office.Name},
+		{"คุณไทด์", strings.Replace(branchAddress, "สาขาพรานนก-จรัญ", "สาขาอื่น", 1), "mismatch", site.Name},
+		{"คุณไทด์", strings.Replace(branchAddress, "10170", "74110", 1), "mismatch", site.Name},
+		{"คุณไทด์", branchAddress + " บ้านเลขที่ 999", "unverifiable", ""},
+	} {
+		body := "<h3>รายละเอียดการส่งสินค้า</h3><p>ชื่อผู้รับ: " + tt.recipient +
+			"</p><p>ที่อยู่ในการส่งสินค้า: " + tt.address + "</p><h3>รายละเอียดการชำระเงิน</h3>"
+		got := enrollment.Check(body)
+		if got.Status != tt.status || (tt.profile != "" && got.ProfileName != tt.profile) {
+			t.Fatalf("%s / %s: got %s (%s), want %s (%s)", tt.recipient, tt.address, got.Status, got.ProfileName, tt.status, tt.profile)
+		}
+	}
+}
+
+func TestBangkokNumberedShippingProfileAllowsNoMoo(t *testing.T) {
+	p := Profile{ID: "bangkok", Name: "Branch", House: "42/1", District: "บางพรม", Amphoe: "ตลิ่งชัน", Province: "กรุงเทพมหานคร", Postcode: "10170"}
+	if err := (Config{Profiles: []Profile{p}}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	body := "<h3>สินค้าของคุณจะได้รับการจัดส่งไปยัง</h3><p>ชื่อ-นามสกุล: PD01</p>" +
+		"<p>ที่อยู่: 42/1 แขวงบางพรม เขตตลิ่งชัน กรุงเทพมหานคร 10170</p><p>เบอร์โทร: 000</p>"
+	if got := Check(body, p, []string{"PD01"}); got.Status != "match" {
+		t.Fatalf("unexpected result: %+v", got)
+	}
+	if got := Check(strings.Replace(body, "42/1", "42/2", 1), p, []string{"PD01"}); got.Status != "mismatch" {
+		t.Fatalf("incorrect house accepted: %+v", got)
+	}
+}

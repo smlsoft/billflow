@@ -95,7 +95,7 @@ func evaluateManualPass(policy *Enrollment, latest *gateEvent) models.ShippingSe
 		r.Reason = "ต้องกดตรวจข้อมูลจัดส่งให้ผ่าน ผลตรวจอัตโนมัติอย่างเดียวยังส่ง SML ไม่ได้"
 	case latest.Result.Status != "match":
 		r.Reason = "ผลตรวจจัดส่งล่าสุดยังไม่ผ่าน แก้ไขหรือทบทวนข้อมูล แล้วกดตรวจอีกครั้งก่อนส่ง SML"
-	case latest.Result.Version != Version:
+	case latest.Result.Version != Version && !(latest.Result.Version == "shipping-v3" && policy.legacyRules()):
 		r.Reason = "ตัวตรวจจัดส่งอัปเดตแล้ว กรุณากดตรวจข้อมูลจัดส่งอีกครั้งก่อนส่ง SML"
 	case !sameShippingRules(*policy, latest.Policy):
 		r.Reason = "กติกาจัดส่งของกล่องอีเมลเปลี่ยนแล้ว กรุณากดตรวจอีกครั้งก่อนส่ง SML"
@@ -105,24 +105,33 @@ func evaluateManualPass(policy *Enrollment, latest *gateEvent) models.ShippingSe
 	return r
 }
 func sameShippingRules(a, b Enrollment) bool {
-	// Global revision and profile display labels are not changes to this bill's rules.
-	clean := func(e Enrollment) Enrollment {
-		e.Revision = ""
-		e.Profile.ID = ""
-		e.Profile.Name = ""
-		e.Profile.House = strings.TrimSpace(e.Profile.House)
-		e.Profile.Moo = strings.TrimSpace(e.Profile.Moo)
-		e.Profile.Postcode = strings.TrimSpace(e.Profile.Postcode)
-		e.Profile.District = norm(e.Profile.District)
-		e.Profile.Amphoe = norm(e.Profile.Amphoe)
-		e.Profile.Province = norm(e.Profile.Province)
-		e.Recipients = normalizedSet(e.Recipients)
-		e.Profile.DistrictAliases = normalizedSet(e.Profile.DistrictAliases)
-		e.Profile.AmphoeAliases = normalizedSet(e.Profile.AmphoeAliases)
-		e.Profile.ProvinceAliases = normalizedSet(e.Profile.ProvinceAliases)
-		return e
+	// Display labels, selection order and the global revision do not change a rule.
+	clean := func(e Enrollment) []string {
+		profiles := append([]Profile{e.Profile}, e.AdditionalProfiles...)
+		out := make([]string, 0, len(profiles))
+		for _, p := range profiles {
+			p.ID, p.Name = "", ""
+			p.House, p.Moo, p.Postcode = strings.TrimSpace(p.House), strings.TrimSpace(p.Moo), strings.TrimSpace(p.Postcode)
+			p.District, p.Amphoe, p.Province, p.Location = norm(p.District), norm(p.Amphoe), norm(p.Province), norm(p.Location)
+			if len(p.Recipients) == 0 {
+				p.Recipients = e.Recipients
+			}
+			p.Recipients = normalizedSet(p.Recipients)
+			p.DistrictAliases = normalizedSet(p.DistrictAliases)
+			p.AmphoeAliases = normalizedSet(p.AmphoeAliases)
+			p.ProvinceAliases = normalizedSet(p.ProvinceAliases)
+			raw, _ := json.Marshal(p) // Profile contains only strings and string slices.
+			out = append(out, string(raw))
+		}
+		sort.Strings(out)
+		return out
 	}
 	return reflect.DeepEqual(clean(a), clean(b))
+}
+
+func (e Enrollment) legacyRules() bool {
+	return len(e.AdditionalProfiles) == 0 && e.Profile.Location == "" &&
+		e.Profile.Moo != "" && len(e.Profile.Recipients) == 0
 }
 func normalizedSet(values []string) []string {
 	unique := map[string]bool{}

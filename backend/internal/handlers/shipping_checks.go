@@ -93,19 +93,8 @@ func (h *ShippingCheckHandler) Preview(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "เลือกบิลซื้อจากกล่องอีเมลเดียวกับกติกาที่ทดลอง"})
 		return
 	}
-	var profile *shippingcheck.Profile
-	var names []string
-	for _, policy := range in.Config.Policies {
-		if policy.AccountID == in.AccountID {
-			names = policy.Recipients
-			for i := range in.Config.Profiles {
-				if in.Config.Profiles[i].ID == policy.ProfileID {
-					profile = &in.Config.Profiles[i]
-				}
-			}
-		}
-	}
-	if profile == nil || len(names) == 0 {
+	policy := in.Config.PolicyForAccount(in.AccountID)
+	if policy == nil {
 		c.JSON(400, gin.H{"error": "เลือกโปรไฟล์และระบุชื่อผู้รับก่อนทดลองตรวจ"})
 		return
 	}
@@ -131,7 +120,7 @@ func (h *ShippingCheckHandler) Preview(c *gin.Context) {
 		h.failure(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"result": shippingcheck.Check(string(body), *profile, names), "artifact_id": a.ID, "artifact_bill_id": a.BillID})
+	c.JSON(200, gin.H{"result": policy.Check(string(body)), "artifact_id": a.ID, "artifact_bill_id": a.BillID})
 }
 func (h *ShippingCheckHandler) History(c *gin.Context) {
 	if !shippingUUID.MatchString(c.Param("id")) {

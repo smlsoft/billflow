@@ -41,6 +41,31 @@ func TestManualShippingSendGate(t *testing.T) {
 		t.Fatal("unrelated global revision must not invalidate the same rules")
 	}
 }
+
+func TestShippingGatePreservesUnchangedLegacyAndRechecksNewDestinations(t *testing.T) {
+	office := testProfile()
+	branch := Profile{ID: "branch", Name: "Branch", Location: "Branch One", District: "บางพรม",
+		Amphoe: "ตลิ่งชัน", Province: "กรุงเทพมหานคร", Postcode: "10170", Recipients: []string{"Branch Receiver"}}
+	legacy := Enrollment{Profile: office, Recipients: []string{"PD01"}}
+	oldPass := &gateEvent{Policy: legacy, Result: Result{Trigger: "manual", Status: "match", Version: "shipping-v3"}}
+	if !evaluateManualPass(&legacy, oldPass).CanSend {
+		t.Fatal("unchanged v3 rules should keep an existing pass")
+	}
+	current := legacy
+	current.AdditionalProfiles = []Profile{branch}
+	if evaluateManualPass(&current, oldPass).CanSend {
+		t.Fatal("adding a destination needs a new check for this mailbox")
+	}
+	reordered := Enrollment{Profile: branch, AdditionalProfiles: []Profile{office}, Recipients: legacy.Recipients}
+	currentPass := &gateEvent{Policy: current, Result: Result{Trigger: "manual", Status: "match", Version: Version}}
+	if !evaluateManualPass(&reordered, currentPass).CanSend {
+		t.Fatal("changing selection order must preserve an equivalent pass")
+	}
+	reordered.Profile.Recipients = []string{"Different Receiver"}
+	if evaluateManualPass(&reordered, currentPass).CanSend {
+		t.Fatal("changing a destination's names needs a new check")
+	}
+}
 func TestShippingGateDoesNotTrustRawDataSummary(t *testing.T) {
 	db, m, _ := sqlmock.New()
 	defer db.Close()

@@ -13,6 +13,11 @@ export function ShippingCheckResult({
   return (
     <div className="space-y-3 text-sm">
       <ShippingStatusBadge status={result.status} />
+      {result.profile_name && (
+        <p className="text-muted-foreground">
+          {result.status === 'match' ? 'ปลายทางที่ตรง' : 'ปลายทางที่ใช้เปรียบเทียบ'} · {result.profile_name}
+        </p>
+      )}
       {result.reason && (
         <p className="text-muted-foreground">{result.reason}</p>
       )}
