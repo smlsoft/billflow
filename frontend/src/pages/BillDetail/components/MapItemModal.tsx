@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { ArrowLeft, CheckCircle2, ImageIcon, Plus, Search } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
@@ -166,7 +167,7 @@ export function MapItemModal({
         unit_code: form.unit_code.trim(),
         price: 0,
       }
-      const res = await api.post<{ code: string; unit_code: string }>(
+      const res = await api.post<{ code: string; unit_code: string; warehouse_shelves?: { wh_code: string; shelf_code: string }[] }>(
         '/api/catalog/products',
         payload,
       )
@@ -176,6 +177,10 @@ export function MapItemModal({
         unit_code: res.data.unit_code || payload.unit_code,
         score: 1,
       })
+      const warehouseCount = res.data.warehouse_shelves?.length ?? 0
+      if (warehouseCount > 0) {
+        toast.success(`สร้างสินค้าใน SML และเพิ่มคลังกับพื้นที่เก็บแล้ว ${warehouseCount} คู่`)
+      }
       onClose()
     } catch (err: unknown) {
       const e = err as { response?: { data?: { error?: string } }; message?: string }

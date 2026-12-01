@@ -56,7 +56,9 @@ import api from '@/api/client'
 import { cn } from '@/lib/utils'
 import { PAGE_TITLE } from '@/lib/labels'
 import { humanizeSMLConnectionError } from '@/lib/sml-readiness'
+import { useAuthStore } from '@/store/auth'
 import type { CatalogItem } from '@/types'
+import { ProductWarehouseDefaults } from './ProductWarehouseDefaults'
 
 interface CatalogStats {
   total: number
@@ -947,6 +949,7 @@ function HiddenCodesDialog({
 }
 
 export default function CatalogSettings() {
+  const isAdmin = useAuthStore((state) => state.user?.role === 'admin')
   const [stats, setStats] = useState<CatalogStats | null>(null)
   const [items, setItems] = useState<CatalogItem[]>([])
   const [total, setTotal] = useState(0)
@@ -1235,6 +1238,8 @@ export default function CatalogSettings() {
           </>
         }
       />
+
+      {isAdmin && <ProductWarehouseDefaults pendingRestart={pendingRestart} />}
 
       {pendingRestart && (
         <div className="rounded-lg border border-warning/35 bg-warning/[0.07] p-3 text-sm">

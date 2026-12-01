@@ -418,6 +418,7 @@ func main() {
 	emailH.SetEmailIngestionFailureRepo(emailFailureRepo)
 	emailH.SetMarketplaceEmailGroupRepo(marketplaceEmailGroupRepo)
 	catalogH := handlers.NewCatalogHandler(catalogSvc, embSvc, catalogIdx, catalogRepo, productClient, auditLogRepo, appSettingsRepo, cfg, cfg.AutoConfirmThreshold, logger)
+	catalogH.SetWarehouseCache(warehouseCache)
 	go func() {
 		time.Sleep(3 * time.Second)
 		started, err := catalogH.StartEmbedAll("startup_auto_resume")
@@ -564,6 +565,8 @@ func main() {
 		api.GET("/setup/status", middleware.RequireRole("admin"), setupH.Status)
 		api.POST("/setup/reset-test-data", middleware.RequireRole("admin"), setupH.ResetTestData)
 		api.GET("/settings/instance", middleware.RequireRole("admin"), instanceSettingsH.Get)
+		api.GET("/settings/product-warehouse-defaults", middleware.RequireRole("admin"), catalogH.GetProductWarehouseDefaults)
+		api.PUT("/settings/product-warehouse-defaults", middleware.RequireRole("admin"), catalogH.SaveProductWarehouseDefaults)
 		api.PUT("/settings/instance", middleware.RequireRole("admin"), instanceSettingsH.Update)
 		api.POST("/settings/instance/restart", middleware.RequireRole("admin"), instanceSettingsH.Restart)
 		api.POST("/settings/instance/test-connection", middleware.RequireRole("admin"), instanceSettingsH.TestConnection)

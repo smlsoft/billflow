@@ -26,16 +26,17 @@ import (
 
 // CatalogHandler serves /api/catalog/* endpoints
 type CatalogHandler struct {
-	catalogSvc    *catalog.SMLCatalogService
-	embSvc        *catalog.EmbeddingService
-	catalogIdx    *catalog.CatalogIndex
-	catalogRepo   *repository.SMLCatalogRepo
-	productClient *sml.ProductClient
-	auditRepo     *repository.AuditLogRepo
-	appSettings   *repository.AppSettingsRepo
-	cfg           *config.Config
-	logger        *zap.Logger
-	threshold     float64 // auto-confirm threshold
+	catalogSvc     *catalog.SMLCatalogService
+	embSvc         *catalog.EmbeddingService
+	catalogIdx     *catalog.CatalogIndex
+	catalogRepo    *repository.SMLCatalogRepo
+	productClient  *sml.ProductClient
+	warehouseCache *sml.WarehouseCache
+	auditRepo      *repository.AuditLogRepo
+	appSettings    *repository.AppSettingsRepo
+	cfg            *config.Config
+	logger         *zap.Logger
+	threshold      float64 // auto-confirm threshold
 }
 
 type catalogImageMeta struct {
@@ -144,6 +145,10 @@ func NewCatalogHandler(
 		threshold:     threshold,
 		logger:        logger,
 	}
+}
+
+func (h *CatalogHandler) SetWarehouseCache(cache *sml.WarehouseCache) {
+	h.warehouseCache = cache
 }
 
 // GET /api/catalog
@@ -1269,6 +1274,11 @@ func (h *CatalogHandler) CreateProduct(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "product client not configured"})
 		return
 	}
+	warehouseDefaults, err := h.loadProductWarehouseDefaults()
+	if err != nil {
+		h.productWarehouseSettingsError(c, err)
+		return
+	}
 
 	// 1. Local dup-check — fast fail before SML round-trip
 	existing, _ := h.catalogRepo.GetOne(req.Code)
@@ -1284,14 +1294,15 @@ func (h *CatalogHandler) CreateProduct(c *gin.Context) {
 	// 2. Build SML payload — defaults pulled from the request example
 	priceStr := strconv.FormatFloat(req.Price, 'f', -1, 64)
 	smlReq := sml.CreateProductRequest{
-		Code:          req.Code,
-		Name:          req.Name,
-		TaxType:       0, // VAT แยกนอก (matches Shopee saleinvoice default)
-		ItemType:      0, // สินค้าทั่วไป
-		UnitType:      1,
-		UnitCost:      req.UnitCode,
-		UnitStandard:  req.UnitCode,
-		PurchasePoint: 0,
+		Code:             req.Code,
+		Name:             req.Name,
+		TaxType:          0, // VAT แยกนอก (matches Shopee saleinvoice default)
+		ItemType:         0, // สินค้าทั่วไป
+		UnitType:         1,
+		UnitCost:         req.UnitCode,
+		UnitStandard:     req.UnitCode,
+		PurchasePoint:    0,
+		WarehouseShelves: warehouseDefaults.WarehouseShelves,
 		Units: []sml.ProductUnit{
 			{UnitCode: req.UnitCode, UnitName: req.UnitCode, StandValue: 1, DivideValue: 1},
 		},
@@ -1301,7 +1312,7 @@ func (h *CatalogHandler) CreateProduct(c *gin.Context) {
 	}
 
 	// 3. POST to SML
-	statusCode, smlResp, err := h.productClient.CreateProduct(smlReq)
+	statusCode, smlResp, err := h.productClient.CreateProduct(c.Request.Context(), smlReq)
 	if err != nil || smlResp == nil || !smlResp.Success {
 		errMsg := ""
 		switch {
@@ -1313,7 +1324,11 @@ func (h *CatalogHandler) CreateProduct(c *gin.Context) {
 			errMsg = fmt.Sprintf("SML rejected (HTTP %d)", statusCode)
 		}
 		h.logger.Warn("create_product: SML failed", zap.String("code", req.Code), zap.String("error", errMsg))
-		c.JSON(http.StatusBadGateway, gin.H{"error": errMsg})
+		status := http.StatusBadGateway
+		if errors.Is(err, sml.ErrWarehouseDefaultsUnsupported) {
+			status = http.StatusServiceUnavailable
+		}
+		c.JSON(status, gin.H{"error": errMsg})
 		return
 	}
 
@@ -1363,22 +1378,24 @@ func (h *CatalogHandler) CreateProduct(c *gin.Context) {
 			Source: "ui",
 			Level:  "info",
 			Detail: map[string]interface{}{
-				"requested_code": req.Code,
-				"final_code":     finalCode,
-				"name":           req.Name,
-				"unit_code":      req.UnitCode,
-				"price":          req.Price,
+				"requested_code":    req.Code,
+				"final_code":        finalCode,
+				"name":              req.Name,
+				"unit_code":         req.UnitCode,
+				"price":             req.Price,
+				"warehouse_shelves": smlResp.Data.WarehouseShelves,
 			},
 		})
 	}
 
 	c.JSON(http.StatusCreated, gin.H{
-		"code":       finalCode,
-		"name":       req.Name,
-		"unit_code":  req.UnitCode,
-		"wh_code":    whCode,
-		"shelf_code": shelfCode,
-		"message":    "product created and queued for embedding",
+		"code":              finalCode,
+		"name":              req.Name,
+		"unit_code":         req.UnitCode,
+		"wh_code":           whCode,
+		"shelf_code":        shelfCode,
+		"warehouse_shelves": smlResp.Data.WarehouseShelves,
+		"message":           "product created and queued for embedding",
 	})
 }
 

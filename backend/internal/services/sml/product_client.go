@@ -2,7 +2,9 @@ package sml
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,10 +16,10 @@ import (
 // ProductClient creates new SML products via the v3 product API.
 // Reuses the same Shopee SML config (URL, GUID, provider, configFileName, databaseName).
 type ProductClient struct {
-	baseURL    string
+	baseURL     string
 	baseHeaders map[string]string
-	httpClient *http.Client
-	logger     *zap.Logger
+	httpClient  *http.Client
+	logger      *zap.Logger
 }
 
 func NewProductClient(baseURL, guid, provider, configFile, database string, logger *zap.Logger) *ProductClient {
@@ -60,27 +62,38 @@ type ProductPriceFormula struct {
 	PriceCurrency int    `json:"price_currency"`
 }
 
+type ProductWarehouseShelf struct {
+	WHCode    string `json:"wh_code"`
+	ShelfCode string `json:"shelf_code"`
+}
+
+var (
+	ErrWarehouseDefaultsUnsupported = errors.New("SML Gateway ยังไม่ยืนยันว่ารองรับการเพิ่มคลังสินค้าอัตโนมัติ กรุณาตรวจการเชื่อมต่อและรุ่น Gateway")
+	ErrProductWarehousesUnconfirmed = errors.New("SML รายงานว่าสร้างสินค้าแล้ว แต่ยืนยันคู่คลังและพื้นที่เก็บได้ไม่ครบ กรุณาตรวจสินค้าใน SML ก่อนกดสร้างซ้ำ")
+)
+
 // CreateProductRequest is the body for POST /api/v1/ic/products.
 // Fields use omitempty for optional values so the JSON payload matches what
 // SML accepts; required fields are always included.
 type CreateProductRequest struct {
-	Code          string                `json:"code"`
-	Name          string                `json:"name"`
-	Units         []ProductUnit         `json:"units"`
-	NameEng       string                `json:"name_eng,omitempty"`
-	NameEng2      string                `json:"name_eng_2,omitempty"`
-	TaxType       int                   `json:"tax_type"`
-	ItemType      int                   `json:"item_type"`
-	UnitType      int                   `json:"unit_type"`
-	UnitCost      string                `json:"unit_cost,omitempty"`
-	UnitStandard  string                `json:"unit_standard,omitempty"`
-	ItemCategory  string                `json:"item_category,omitempty"`
-	CategoryName  string                `json:"category_name,omitempty"`
-	GroupMain     string                `json:"group_main,omitempty"`
-	GroupMainName string                `json:"group_main_name,omitempty"`
-	GroupSub      string                `json:"group_sub,omitempty"`
-	PurchasePoint int                   `json:"purchase_point"`
-	PriceFormulas []ProductPriceFormula `json:"price_formulas,omitempty"`
+	Code             string                  `json:"code"`
+	Name             string                  `json:"name"`
+	Units            []ProductUnit           `json:"units"`
+	NameEng          string                  `json:"name_eng,omitempty"`
+	NameEng2         string                  `json:"name_eng_2,omitempty"`
+	TaxType          int                     `json:"tax_type"`
+	ItemType         int                     `json:"item_type"`
+	UnitType         int                     `json:"unit_type"`
+	UnitCost         string                  `json:"unit_cost,omitempty"`
+	UnitStandard     string                  `json:"unit_standard,omitempty"`
+	ItemCategory     string                  `json:"item_category,omitempty"`
+	CategoryName     string                  `json:"category_name,omitempty"`
+	GroupMain        string                  `json:"group_main,omitempty"`
+	GroupMainName    string                  `json:"group_main_name,omitempty"`
+	GroupSub         string                  `json:"group_sub,omitempty"`
+	PurchasePoint    int                     `json:"purchase_point"`
+	PriceFormulas    []ProductPriceFormula   `json:"price_formulas,omitempty"`
+	WarehouseShelves []ProductWarehouseShelf `json:"warehouse_shelves,omitempty"`
 }
 
 // CreateProductResponse handles both success and error shapes from the v3 API.
@@ -90,7 +103,8 @@ type CreateProductResponse struct {
 	Code    string `json:"code,omitempty"` // error code on error path
 	Message string `json:"message,omitempty"`
 	Data    struct {
-		Code string `json:"code"` // SML-assigned product code (may differ from request)
+		Code             string                  `json:"code"` // SML-assigned product code (may differ from request)
+		WarehouseShelves []ProductWarehouseShelf `json:"warehouse_shelves"`
 	} `json:"data"`
 }
 
@@ -106,14 +120,19 @@ func (r *CreateProductResponse) GetMessage() string {
 // CreateProduct posts a new product. Single attempt — duplicate-code errors
 // must NOT be retried, and most other errors are user-fixable validation issues
 // (better to surface them immediately).
-func (c *ProductClient) CreateProduct(req CreateProductRequest) (int, *CreateProductResponse, error) {
+func (c *ProductClient) CreateProduct(ctx context.Context, req CreateProductRequest) (int, *CreateProductResponse, error) {
+	if len(req.WarehouseShelves) != 0 {
+		if err := c.CheckWarehouseShelfSupport(ctx); err != nil {
+			return 0, nil, err
+		}
+	}
 	body, err := marshalASCII(req)
 	if err != nil {
 		return 0, nil, err
 	}
 
 	url := c.baseURL + "/api/v1/ic/products"
-	httpReq, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -155,6 +174,10 @@ func (c *ProductClient) CreateProduct(req CreateProductRequest) (int, *CreatePro
 		return resp.StatusCode, &CreateProductResponse{Message: string(respBody)}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
 	}
 
+	if r.Success && len(req.WarehouseShelves) != 0 && !sameProductWarehouseShelves(req.WarehouseShelves, r.Data.WarehouseShelves) {
+		return resp.StatusCode, &r, ErrProductWarehousesUnconfirmed
+	}
+
 	if c.logger != nil {
 		if r.Success {
 			c.logger.Info("sml_product_created",
@@ -173,4 +196,50 @@ func (c *ProductClient) CreateProduct(req CreateProductRequest) (int, *CreatePro
 	}
 
 	return resp.StatusCode, &r, nil
+}
+
+func (c *ProductClient) CheckWarehouseShelfSupport(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/ic/products/warehouse-shelves/capability", nil)
+	if err != nil {
+		return ErrWarehouseDefaultsUnsupported
+	}
+	for k, v := range c.headers() {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return ErrWarehouseDefaultsUnsupported
+	}
+	defer resp.Body.Close()
+	var result struct {
+		Success bool `json:"success"`
+		Data    struct {
+			WarehouseShelves bool `json:"warehouse_shelves"`
+		} `json:"data"`
+	}
+	if resp.StatusCode != http.StatusOK ||
+		json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&result) != nil ||
+		!result.Success || !result.Data.WarehouseShelves {
+		return ErrWarehouseDefaultsUnsupported
+	}
+	return nil
+}
+
+func sameProductWarehouseShelves(expected, actual []ProductWarehouseShelf) bool {
+	if len(expected) != len(actual) {
+		return false
+	}
+	counts := make(map[ProductWarehouseShelf]int, len(expected))
+	for _, pair := range expected {
+		counts[pair]++
+	}
+	for _, pair := range actual {
+		if counts[pair] == 0 {
+			return false
+		}
+		counts[pair]--
+	}
+	return true
 }
